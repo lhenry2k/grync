@@ -1,0 +1,4 @@
+# Copiare in grync.conf (resta fuori da git). E' bash: solo assegnazioni.
+PROT='config\.php|secrets\.php|\.env$'
+RADICE=/srv/www
+CONTENITORI="clienti interni"
