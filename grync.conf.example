@@ -1,4 +1,4 @@
-# Copiare in grync.conf (resta fuori da git). E' bash: solo assegnazioni.
-PROT='config\.php|secrets\.php|\.env$'
-RADICE=/srv/www
-CONTENITORI="clienti interni"
+# Copy to grync.conf (kept out of git). It is bash: assignments only.
+PROTECTED='config\.php|secrets\.php|\.env$'
+ROOT=/srv/www
+CONTAINERS="clients internal"

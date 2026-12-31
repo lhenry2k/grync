@@ -1,46 +1,46 @@
 #!/bin/bash
-# grync: confronta due cartelle con rsync, mostra il risultato ad albero e, solo con "go", copia.
-#   ./grync.bash ORIGINE DESTINAZIONE        prova, sola lettura
-#   ./grync.bash ORIGINE DESTINAZIONE go     copia vera (non cancella nulla nella destinazione)
-#   ognuna e' una cartella locale oppure host:/percorso (anche host://percorso), anche tutte e due remote:
-#   in quel caso rsync gira sull'host di origine, che deve poter entrare via ssh in quello di destinazione.
-#   Si confronta il contenuto delle due cartelle. Come sempre non compaiono i file che esistono solo nella
-#   destinazione, quelli che li' sono piu' recenti (-u) e quelli esclusi.
-# Accanto allo script, fuori da git:
-#   grync-exclude.txt  esclusioni di rsync (vedi grync-exclude.example.txt)
-#   grync.conf         facoltativo, impostazioni locali (vedi grync.conf.example)
-# A video esce solo il riepilogo ad albero; il log verboso di rsync resta in /tmp.
-# In un terminale la prova apre un albero interattivo a tutto schermo (nodi che si aprono e chiudono);
-# all'uscita stampa il riepilogo statico. Con "go" niente albero interattivo.
-#   frecce o j/k, PagSu/PagGiu', Home/Fine, rotella  si spostano
-#   Invio, Spazio o clic  apre/chiude     destra  apre     sinistra  chiude o va al padre
-#   e  apre tutto sotto il nodo           c  chiude tutto  q, Esc o Ctrl-C  esce
-# Su un file, Invio, Spazio, destra o clic mostra come testo le due versioni affiancate (a sinistra la
-# origine, a destra la destinazione, via ssh se remota, sola lettura); Ctrl-D, q o Ctrl-C tornano all'albero.
-#   Spazio pagina dopo, Invio riga dopo, d solo differenze o tutto;  | cambiata  < solo nell'origine  > solo nella destinazione
-#   oltre 1 MB per lato legge solo l'inizio (la fine per i log) e lo segnala con [TRUNC]
-#   (il mouse e' usato dall'albero: per selezionare testo di solito basta tenere Maiusc)
-# NOTUI=1 ./grync.bash ... -> solo il riepilogo statico, come quando l'output non e' un terminale
-# LIV=n ./grync.bash ...   -> livelli di cartelle nel riepilogo statico dentro ogni progetto (default 2)
+# grync: compares two folders with rsync, shows the result as a tree and, only with "go", copies.
+#   ./grync.bash SOURCE DESTINATION        dry run, read only
+#   ./grync.bash SOURCE DESTINATION go     real copy (deletes nothing in the destination)
+#   each one is a local folder or host:/path (host://path works too), and both can be remote:
+#   in that case rsync runs on the source host, which must be able to reach the destination host via ssh.
+#   The contents of the two folders are compared. Files that exist only in the destination, files that
+#   are newer there (-u) and excluded files are never listed.
+# Next to the script, not in git:
+#   grync-exclude.txt  rsync exclusions (see grync-exclude.example.txt)
+#   grync.conf         optional, local settings (see grync.conf.example)
+# Only the tree summary goes to the screen; the verbose rsync log stays in /tmp.
+# In a terminal the dry run opens a full-screen interactive tree (nodes open and close);
+# on exit it prints the static summary. With "go" there is no interactive tree.
+#   arrows or j/k, PgUp/PgDn, Home/End, wheel  move
+#   Enter, Space or click  open/close     right  open     left  close or go to the parent
+#   e  open everything under the node     c  close all    q, Esc or Ctrl-C  quit
+# On a file, Enter, Space, right or click shows the two versions side by side as text (source on the left,
+# destination on the right, via ssh if remote, read only); Ctrl-D, q or Ctrl-C go back to the tree.
+#   Space next page, Enter next line, d differences only or everything;  | changed  < only in the source  > only in the destination
+#   over 1 MB per side it reads only the beginning (the end for logs) and says so with [TRUNC]
+#   (the tree uses the mouse: to select text, holding Shift is usually enough)
+# NOTUI=1 ./grync.bash ... -> static summary only, as when the output is not a terminal
+# DEPTH=n ./grync.bash ... -> folder levels shown inside each project in the static summary (default 2)
 set -u
-QUI=$(dirname -- "$(readlink -f -- "$0")")
-EXC=$QUI/grync-exclude.txt
+HERE=$(dirname -- "$(readlink -f -- "$0")")
+EXC=$HERE/grync-exclude.txt
 STAMP=$(date +%F-%H%M)
 DRY=/tmp/grync.$STAMP.dry.log
 REAL=/tmp/grync.$STAMP.log
-# valori che grync.conf puo' cambiare
-PROT='config\.php|secrets\.php|\.env$'   # con questi nomi nell'elenco "go" si ferma (regex)
-RADICE=                                  # cartella da cui partono le regole con / iniziale; vuoto = le due cartelle scelte
-CONTENITORI=                             # sottocartelle di RADICE che contengono progetti, separate da spazi
-[ -r "$QUI/grync.conf" ] && . "$QUI/grync.conf"
-RADICE=${RADICE%/}
-uso() { echo "uso: $0 ORIGINE DESTINAZIONE [go]   (cartella locale oppure host:/percorso)"; exit 1; }
-leggi_dove() {  # $1=cartella o host:/percorso -> HOST (vuoto se locale) e DIR, assoluta e con / finale
+# values that grync.conf can change
+PROTECTED='config\.php|secrets\.php|\.env$'   # "go" stops if the list contains these names (regex)
+ROOT=                                    # folder that rules with a leading / start from; empty = the two chosen folders
+CONTAINERS=                              # subfolders of ROOT that contain projects, separated by spaces
+[ -r "$HERE/grync.conf" ] && . "$HERE/grync.conf"
+ROOT=${ROOT%/}
+usage() { echo "usage: $0 SOURCE DESTINATION [go]   (local folder or host:/path)"; exit 1; }
+parse_place() {  # $1=folder or host:/path -> HOST (empty if local) and DIR, absolute and with a trailing /
   local v=$1
   [[ $v =~ ^ssh://([^/]+)(/.*)$ ]] && v="${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
   if [[ $v =~ ^([A-Za-z0-9_][A-Za-z0-9_.@-]*):(/.*)$ ]]; then HOST=${BASH_REMATCH[1]}; DIR=${BASH_REMATCH[2]}
-  elif [[ $v =~ ^[^/]+: ]]; then echo "percorso remoto non valido: $1 (serve host:/percorso assoluto)"; exit 1
-  else HOST=; DIR=$(realpath -e -- "$v" 2>/dev/null) && [ -d "$DIR" ] || { echo "cartella inesistente: $1"; exit 1; }
+  elif [[ $v =~ ^[^/]+: ]]; then echo "invalid remote path: $1 (an absolute host:/path is needed)"; exit 1
+  else HOST=; DIR=$(realpath -e -- "$v" 2>/dev/null) && [ -d "$DIR" ] || { echo "no such folder: $1"; exit 1; }
   fi
   while [[ $DIR == *//* ]]; do DIR=${DIR//\/\//\/}; done
   DIR=${DIR%/}/
@@ -48,86 +48,86 @@ leggi_dove() {  # $1=cartella o host:/percorso -> HOST (vuoto se locale) e DIR, 
 GO=0; ARG=("$@")
 [ $# -gt 0 ] && [ "${!#}" = "go" ] && { GO=1; ARG=("${@:1:$#-1}"); }
 case ${#ARG[@]} in
-  2) leggi_dove "${ARG[0]}"; SH=$HOST; SP=$DIR
-     leggi_dove "${ARG[1]}"; DH=$HOST; DP=$DIR
-     [ "$SH:$SP" = "$DH:$DP" ] && { echo "origine e destinazione sono la stessa cartella"; exit 1; }
-     [ "$GO" = 1 ] && [ "$DP" = / ] && { echo "non copio sulla radice /"; exit 1; } ;;
-  *) uso ;;
+  2) parse_place "${ARG[0]}"; SH=$HOST; SP=$DIR
+     parse_place "${ARG[1]}"; DH=$HOST; DP=$DIR
+     [ "$SH:$SP" = "$DH:$DP" ] && { echo "source and destination are the same folder"; exit 1; }
+     [ "$GO" = 1 ] && [ "$DP" = / ] && { echo "refusing to copy onto the root folder /"; exit 1; } ;;
+  *) usage ;;
 esac
-[ -r "$EXC" ] || { echo "manca $EXC (parti da grync-exclude.example.txt)"; exit 1; }
-# con RADICE le regole partono da li': qui si riportano alla sottocartella scelta
-SOTTO=/
-if [ -n "$RADICE" ]; then
-  case $SP in "$RADICE"/*) SOTTO=${SP#"$RADICE"} ;; *) case $DP in "$RADICE"/*) SOTTO=${DP#"$RADICE"} ;; *) SOTTO=- ;; esac ;; esac
+[ -r "$EXC" ] || { echo "missing $EXC (start from grync-exclude.example.txt)"; exit 1; }
+# with ROOT the rules start from there: here they are rebased onto the chosen subfolder
+SUB=/
+if [ -n "$ROOT" ]; then
+  case $SP in "$ROOT"/*) SUB=${SP#"$ROOT"} ;; *) case $DP in "$ROOT"/*) SUB=${DP#"$ROOT"} ;; *) SUB=- ;; esac ;; esac
 fi
-[ "$SP" = "$RADICE/" ] || [ "$DP" = "$RADICE/" ] || CONTENITORI=
-REGOLE=$(P="$SOTTO" awk 'BEGIN{p=ENVIRON["P"]} /^[#;]/||/^$/{next} !/^\//{print;next} p!="-"&&index($0,p)==1{print "/" substr($0,length(p)+1)}' "$EXC")
+[ "$SP" = "$ROOT/" ] || [ "$DP" = "$ROOT/" ] || CONTAINERS=
+RULES=$(P="$SUB" awk 'BEGIN{p=ENVIRON["P"]} /^[#;]/||/^$/{next} !/^\//{print;next} p!="-"&&index($0,p)==1{print "/" substr($0,length(p)+1)}' "$EXC")
 
 OPTS=(-azurpogvxs --itemize-changes --exclude-from=-)
-lancia() {  # $@=opzioni in piu': rsync origine -> destinazione, esclusioni da stdin
+run_rsync() {  # $@=extra options: rsync source -> destination, exclusions from stdin
   local a c= ap="'" ap2="'\\''"
   if [ -n "$SH" ] && [ -n "$DH" ]; then
     local d="$DH:$DP"; [ "$SH" = "$DH" ] && d=$DP
     for a in rsync -e 'ssh -o BatchMode=yes -o ConnectTimeout=8' "$@" "${OPTS[@]}" "$SP" "$d"; do
       c+=" '${a//$ap/$ap2}'"
     done
-    ssh -T -o BatchMode=yes -o ConnectTimeout=8 "$SH" "$c" <<<"$REGOLE"
+    ssh -T -o BatchMode=yes -o ConnectTimeout=8 "$SH" "$c" <<<"$RULES"
   else
-    rsync "$@" "${OPTS[@]}" "${SH:+$SH:}$SP" "${DH:+$DH:}$DP" <<<"$REGOLE"
+    rsync "$@" "${OPTS[@]}" "${SH:+$SH:}$SP" "${DH:+$DH:}$DP" <<<"$RULES"
   fi
 }
 
-check_rc() {  # $1=rc $2=log $3=fase
+check_rc() {  # $1=rc $2=log $3=phase
   case $1 in
     0|24) return 0 ;;
-    23) echo "== $3: avvisi (rc=23, es. permessi negati) =="; grep -E '^rsync' "$2" | head -20; return 23 ;;
-    *)  echo "== $3: ERRORE rc=$1 =="; grep -E '^rsync|^ssh' "$2" | head -20; return 1 ;;
+    23) echo "== $3: warnings (rc=23, e.g. permission denied) =="; grep -E '^rsync' "$2" | head -20; return 23 ;;
+    *)  echo "== $3: ERROR rc=$1 =="; grep -E '^rsync|^ssh' "$2" | head -20; return 1 ;;
   esac
 }
 
-albero() {  # $1=log della prova: albero interattivo (se possibile) e riepilogo statico, sola lettura
+show_tree() {  # $1=dry run log: interactive tree (if possible) and static summary, read only
   local tui=0
   [ "$GO" = 0 ] && [ "${NOTUI:-0}" = 0 ] && [ -t 0 ] && [ -t 1 ] && tui=1
-  # il programma arriva dal descrittore 3: stdin resta la tastiera
-  python3 -I /dev/fd/3 "$1" "${LIV:-2}" "$tui" "$SH" "$SP" "$DH" "$DP" "$CONTENITORI" 3<<'PY'
+  # the program comes from descriptor 3: stdin stays the keyboard
+  python3 -I /dev/fd/3 "$1" "${DEPTH:-2}" "$tui" "$SH" "$SP" "$DH" "$DP" "$CONTAINERS" 3<<'PY'
 import re, subprocess, sys
-log, liv, tui = sys.argv[1], int(sys.argv[2]), sys.argv[3] == '1'
-SH, SP, DH, DP = sys.argv[4:8]                      # host (vuoto = locale) e cartella di origine e destinazione
-if SH == DH: CHI_A, CHI_B, SU_A, SU_B = 'ORIGINE', 'DESTINAZIONE', 'nell\'origine', 'nella destinazione'
+log, depth, tui = sys.argv[1], int(sys.argv[2]), sys.argv[3] == '1'
+SH, SP, DH, DP = sys.argv[4:8]                      # host (empty = local) and folder of source and destination
+if SH == DH: NAME_A, NAME_B, ON_A, ON_B = 'SOURCE', 'DESTINATION', 'in the source', 'in the destination'
 else:
-    CHI_A, SU_A = (SH.upper(), 'su ' + SH) if SH else ('QUI', 'qui')
-    CHI_B, SU_B = (DH.upper(), 'su ' + DH) if DH else ('QUI', 'qui')
-LARGO = max(7, len(CHI_A), len(CHI_B))
-CONT = set(sys.argv[8].split())                     # cartelle che contengono progetti
+    NAME_A, ON_A = (SH.upper(), 'on ' + SH) if SH else ('HERE', 'here')
+    NAME_B, ON_B = (DH.upper(), 'on ' + DH) if DH else ('HERE', 'here')
+WIDE = max(7, len(NAME_A), len(NAME_B))
+CONT = set(sys.argv[8].split())                     # folders that contain projects
 enc = dict(encoding='utf-8', errors='surrogateescape')
 out = open(1, 'w', closefd=False, encoding='utf-8', errors='replace')
-nuovi, stat, nlink, ndir = [], {}, 0, 0
+new, stat, nlink, ndir = [], {}, 0, 0
 for l in open(log, newline='\n', **enc):
     m = re.match(r'([<>ch.*][fdLDS]\S{9}) (.*)\n?$', l)
     if not m: continue
     c, p = m.groups()
     if c[0] in '<>' and c[1] == 'f':
-        if '+' in c: nuovi.append(p)
-        else: stat[p] = 1 if c[3] == 's' else 2     # 1=diverso 2=solo data
+        if '+' in c: new.append(p)
+        else: stat[p] = 1 if c[3] == 's' else 2     # 1=different 2=date only
     elif c.startswith('cL'): nlink += 1
     elif c.startswith('cd+'): ndir += 1
-# stessa dimensione: confronto per checksum (-n = non scrive nulla)
-dub = [p for p in stat if stat[p] == 2]
-cfr_ok = True
-if dub:
+# same size: compare by checksum (-n = writes nothing)
+doubt = [p for p in stat if stat[p] == 2]
+cmp_ok = True
+if doubt:
     raw = [re.sub(rb'\\#(\d{3})', lambda m: bytes([int(m.group(1), 8)]),
-                  p.encode('utf-8', 'surrogateescape')) for p in dub]
+                  p.encode('utf-8', 'surrogateescape')) for p in doubt]
     import shlex
     cmd = ['rsync', '-n', '-tcs', '--itemize-changes', '--from0', '--files-from=-']
-    if SH and DH:                                   # tutte e due remote: gira sull'host di origine
+    if SH and DH:                                   # both remote: runs on the source host
         cmd += ['-e', 'ssh -o BatchMode=yes -o ConnectTimeout=8', SP, DP if SH == DH else DH + ':' + DP]
         cmd = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', SH, ' '.join(map(shlex.quote, cmd))]
     else: cmd += [(SH and SH + ':') + SP, (DH and DH + ':') + DP]
     r = subprocess.run(cmd, input=b'\0'.join(raw),
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    cfr_ok = r.returncode == 0
+    cmp_ok = r.returncode == 0
     if r.returncode:
-        out.write('ATTENZIONE: confronto dei contenuti incompleto (rc=%d), "solo data" non e\' affidabile\n' % r.returncode)
+        out.write('WARNING: content comparison incomplete (rc=%d), "date only" is not reliable\n' % r.returncode)
     for l in r.stdout.decode('utf-8', 'surrogateescape').split('\n'):
         if l[:3] in ('<fc', '>fc') and l[12:] in stat: stat[l[12:]] = 1
 class N:
@@ -137,149 +137,149 @@ def add(p, i):
     n = root; n.n[i] += 1; s = p.split('/')
     for x in s[:-1]: n = n.d.setdefault(x, N()); n.n[i] += 1
     n.f[s[-1]] = i
-for p in nuovi: add(p, 0)
+for p in new: add(p, 0)
 for p, i in stat.items(): add(p, i)
-righe = []
-def riga(t, n): righe.append((t, [sum(n)] + n))
-def uno(i): return [int(i == k) for k in range(3)]
-def figli(n, pre, path):
-    voci = []
+rows = []
+def row(t, n): rows.append((t, [sum(n)] + n))
+def one(i): return [int(i == k) for k in range(3)]
+def children(n, pre, path):
+    entries = []
     for k in sorted(n.d):
-        x, nome, q = n.d[k], k, path + [k]
-        while not x.f and len(x.d) == 1:            # catena di cartelle con un solo figlio
-            k2 = next(iter(x.d)); x = x.d[k2]; nome += '/' + k2; q = q + [k2]
-        if sum(x.n) == 1 and x.f: voci.append((nome + '/' + next(iter(x.f)), x.n, None, q))
-        else: voci.append((nome + '/', x.n, x, q))
-    if len(n.f) <= 3: voci += [(k, uno(n.f[k]), None, path) for k in sorted(n.f)]
-    elif n.d: voci.append(('(file nella cartella)', [list(n.f.values()).count(i) for i in range(3)], None, path))
-    for j, (nome, c, x, q) in enumerate(voci):
-        ult = j == len(voci) - 1
-        riga(pre + ('└── ' if ult else '├── ') + nome, c)
-        prof = len(q) - (2 if q and q[0] in CONT else 1)  # livelli sotto il progetto
-        # non si apre: oltre LIV, o tutto gia' identico (solo data)
-        if x and prof < liv and c[0] + c[1]: figli(x, pre + ('    ' if ult else '│   '), q)
-riga(SP, root.n)
-figli(root, '', [])
-w = min(70, max(len(t) for t, _ in righe))
-fmt = lambda v: format(v, ',').replace(',', '.') if v else '-'
+        x, name, q = n.d[k], k, path + [k]
+        while not x.f and len(x.d) == 1:            # chain of folders with a single child
+            k2 = next(iter(x.d)); x = x.d[k2]; name += '/' + k2; q = q + [k2]
+        if sum(x.n) == 1 and x.f: entries.append((name + '/' + next(iter(x.f)), x.n, None, q))
+        else: entries.append((name + '/', x.n, x, q))
+    if len(n.f) <= 3: entries += [(k, one(n.f[k]), None, path) for k in sorted(n.f)]
+    elif n.d: entries.append(('(files in this folder)', [list(n.f.values()).count(i) for i in range(3)], None, path))
+    for j, (name, c, x, q) in enumerate(entries):
+        last = j == len(entries) - 1
+        row(pre + ('└── ' if last else '├── ') + name, c)
+        level = len(q) - (2 if q and q[0] in CONT else 1)  # levels below the project
+        # not expanded: beyond DEPTH, or all already identical (date only)
+        if x and level < depth and c[0] + c[1]: children(x, pre + ('    ' if last else '│   '), q)
+row(SP, root.n)
+children(root, '', [])
+w = min(70, max(len(t) for t, _ in rows))
+fmt = lambda v: format(v, ',') if v else '-'
 
-# ---- albero interattivo (solo se il terminale lo permette) ----
-class V:                                            # una voce (riga) dell'albero
-    __slots__ = ('nome', 'c', 'x', 'q', 'st', 'padre', 'liv', 'aperto', 'figli')
-    def __init__(s, nome, c, x, q, st, padre):
-        s.nome, s.c, s.x, s.q, s.st, s.padre = nome, c, x, q, st, padre
-        s.liv = padre.liv + 1 if padre else 0
-        s.aperto, s.figli = False, None             # i figli si creano alla prima apertura
+# ---- interactive tree (only if the terminal allows it) ----
+class V:                                            # one entry (row) of the tree
+    __slots__ = ('name', 'c', 'x', 'q', 'st', 'parent', 'depth', 'is_open', 'children')
+    def __init__(s, name, c, x, q, st, parent):
+        s.name, s.c, s.x, s.q, s.st, s.parent = name, c, x, q, st, parent
+        s.depth = parent.depth + 1 if parent else 0
+        s.is_open, s.children = False, None         # children are created on first open
 
-def apri(v):
+def open_node(v):
     if not v.x: return
-    v.aperto = True
-    if v.figli is not None: return
-    v.figli = []
+    v.is_open = True
+    if v.children is not None: return
+    v.children = []
     for k in sorted(v.x.d):
-        x, nome = v.x.d[k], k
-        while not x.f and len(x.d) == 1:            # stessa regola del riepilogo statico
-            k2 = next(iter(x.d)); x = x.d[k2]; nome += '/' + k2
+        x, name = v.x.d[k], k
+        while not x.f and len(x.d) == 1:            # same rule as the static summary
+            k2 = next(iter(x.d)); x = x.d[k2]; name += '/' + k2
         if sum(x.n) == 1 and x.f:
             f, i = next(iter(x.f.items()))
-            v.figli.append(V(nome + '/' + f, None, None, v.q + nome + '/' + f, i, v))
-        else: v.figli.append(V(nome + '/', x.n, x, v.q + nome + '/', None, v))
-    for k in sorted(v.x.f): v.figli.append(V(k, None, None, v.q + k, v.x.f[k], v))
+            v.children.append(V(name + '/' + f, None, None, v.q + name + '/' + f, i, v))
+        else: v.children.append(V(name + '/', x.n, x, v.q + name + '/', None, v))
+    for k in sorted(v.x.f): v.children.append(V(k, None, None, v.q + k, v.x.f[k], v))
 
-def visibili(v):                                    # righe a video, dall'alto in basso
-    r, pila = [], [v]
-    while pila:
-        v = pila.pop(); r.append(v)
-        if v.aperto: pila.extend(reversed(v.figli))
+def visible(v):                                     # rows on screen, top to bottom
+    r, stack = [], [v]
+    while stack:
+        v = stack.pop(); r.append(v)
+        if v.is_open: stack.extend(reversed(v.children))
     return r
 
-# ---- lettura e confronto delle due versioni di un file (sola lettura, tutto in memoria) ----
-TETTO = 1 << 20                                     # byte letti al massimo per lato
+# ---- reading and comparing the two versions of a file (read only, all in memory) ----
+LIMIT = 1 << 20                                     # maximum bytes read per side
 
-class Lato:                                         # una delle due versioni
-    def __init__(s, chi):
-        s.chi, s.stato, s.msg = chi, 'ok', ''       # stato: ok, manca, errore
-        s.dati, s.tot, s.data, s.trunc, s.mozza = b'', 0, 0, False, False
-    def riempi(s, dati, dim, data, parte):
-        s.dati, s.data = dati, data
-        s.trunc = len(dati) < dim or (len(dati) == TETTO and dim < TETTO)
-        s.tot = max(dim, len(dati))
-        s.bin = b'\0' in dati or dati[:5] == b'%PDF-' or \
-            len(re.findall(rb'[\x01-\x07\x0e-\x1a\x1c-\x1f]', dati)) * 10 > len(dati)
-        if s.trunc and not s.bin:                   # via la riga spezzata al bordo del taglio
-            k = dati.find(b'\n') + 1 if parte == 'fine' else dati.rfind(b'\n') + 1
-            resto = dati[k:] if parte == 'fine' else dati[:k]
-            if k and len(resto) * 2 > len(dati): s.dati = resto
-            else: s.mozza = True
+class Side:                                         # one of the two versions
+    def __init__(s, who):
+        s.who, s.state, s.msg = who, 'ok', ''       # state: ok, missing, error
+        s.data, s.tot, s.mtime, s.trunc, s.cut = b'', 0, 0, False, False
+    def fill(s, data, size, mtime, part):
+        s.data, s.mtime = data, mtime
+        s.trunc = len(data) < size or (len(data) == LIMIT and size < LIMIT)
+        s.tot = max(size, len(data))
+        s.bin = b'\0' in data or data[:5] == b'%PDF-' or \
+            len(re.findall(rb'[\x01-\x07\x0e-\x1a\x1c-\x1f]', data)) * 10 > len(data)
+        if s.trunc and not s.bin:                   # drop the line broken by the cut
+            k = data.find(b'\n') + 1 if part == 'end' else data.rfind(b'\n') + 1
+            rest = data[k:] if part == 'end' else data[:k]
+            if k and len(rest) * 2 > len(data): s.data = rest
+            else: s.cut = True
 
-def grezzo(p):                                      # nome come nel log di rsync -> byte veri
+def raw_path(p):                                    # name as in the rsync log -> real bytes
     return re.sub(rb'\\#(\d{3})', lambda m: bytes([int(m.group(1), 8) & 255]), p.encode('utf-8', 'surrogateescape'))
 
-def leggi_qui(chi, p, parte):
+def read_local(who, p, part):
     import os, stat as st_
-    s = Lato(chi)
+    s = Side(who)
     try:
         fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with open(fd, 'rb') as f:
             i = os.fstat(fd)
-            if not st_.S_ISREG(i.st_mode): raise OSError(0, 'non e\' un file normale')
-            if parte == 'fine' and i.st_size > TETTO: f.seek(i.st_size - TETTO)
-            s.riempi(f.read(TETTO), i.st_size, i.st_mtime, parte)
-    except (FileNotFoundError, NotADirectoryError): s.stato = 'manca'
-    except OSError as e: s.stato, s.msg = 'errore', e.strerror or str(e)
+            if not st_.S_ISREG(i.st_mode): raise OSError(0, 'not a regular file')
+            if part == 'end' and i.st_size > LIMIT: f.seek(i.st_size - LIMIT)
+            s.fill(f.read(LIMIT), i.st_size, i.st_mtime, part)
+    except (FileNotFoundError, NotADirectoryError): s.state = 'missing'
+    except OSError as e: s.state, s.msg = 'error', e.strerror or str(e)
     return s
 
-def leggi_la(chi, host, p, parte):
+def read_remote(who, host, p, part):
     import shlex
-    s = Lato(chi)
-    # surrogateescape: anche i nomi non UTF-8 arrivano byte per byte, tra apici
+    s = Side(who)
+    # surrogateescape: non UTF-8 names also arrive byte by byte, quoted
     q = shlex.quote(p.decode('utf-8', 'surrogateescape'))
     cmd = ('export LC_ALL=C; echo @@GRYNC@@; stat -c "%%s %%Y %%F" -- %s || exit 0; '
            'if [ -f %s ] && [ ! -L %s ]; then %s -c %d -- %s; fi'
-           % (q, q, q, 'tail' if parte == 'fine' else 'head', TETTO, q)).encode('utf-8', 'surrogateescape')
+           % (q, q, q, 'tail' if part == 'end' else 'head', LIMIT, q)).encode('utf-8', 'surrogateescape')
     try:
-        # sessione propria: ssh non ha terminale a cui chiedere, e Ctrl-C lo ferma solo da qui
+        # own session: ssh has no terminal to prompt on, and Ctrl-C stops it only from here
         c = subprocess.Popen(['ssh', '-n', '-T', '-x', '-a', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
                               '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3',
                               '-o', 'ControlMaster=no', '-o', 'ControlPath=none', host, cmd],
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    except OSError as x: s.stato, s.msg = 'errore', 'ssh: %s' % x.strerror; return s
+    except OSError as x: s.state, s.msg = 'error', 'ssh: %s' % x.strerror; return s
     try: o, e = c.communicate()
     except BaseException: c.kill(); c.wait(); raise
     rc = c.returncode
     e = e.decode('utf-8', 'surrogateescape').strip()
-    ultima = e.split('\n')[-1]; breve = ultima.rsplit(': ', 1)[-1]
-    _, segno, o = o.partition(b'@@GRYNC@@\n')
-    capo, _, dati = o.partition(b'\n')
-    m = re.match(rb'(\d+) (-?\d+) (.*)', capo)
-    if not segno or (rc and not m): s.stato, s.msg = 'errore', 'ssh rc=%d %s' % (rc, ultima)
+    last_line = e.split('\n')[-1]; short = last_line.rsplit(': ', 1)[-1]
+    _, mark, o = o.partition(b'@@GRYNC@@\n')
+    head, _, data = o.partition(b'\n')
+    m = re.match(rb'(\d+) (-?\d+) (.*)', head)
+    if not mark or (rc and not m): s.state, s.msg = 'error', 'ssh rc=%d %s' % (rc, last_line)
     elif not m:
-        if 'No such file' in e or 'Not a directory' in e: s.stato = 'manca'
-        else: s.stato, s.msg = 'errore', breve or 'stat non riuscito'
+        if 'No such file' in e or 'Not a directory' in e: s.state = 'missing'
+        else: s.state, s.msg = 'error', short or 'stat failed'
     elif not m.group(3).startswith(b'regular'):
-        s.stato, s.msg = 'errore', 'non e\' un file normale (%s)' % m.group(3).decode('ascii', 'replace')
-    elif rc: s.stato, s.msg = 'errore', breve or 'lettura non riuscita, rc=%d' % rc
-    else: s.riempi(dati, int(m.group(1)), int(m.group(2)), parte)
+        s.state, s.msg = 'error', 'not a regular file (%s)' % m.group(3).decode('ascii', 'replace')
+    elif rc: s.state, s.msg = 'error', short or 'read failed, rc=%d' % rc
+    else: s.fill(data, int(m.group(1)), int(m.group(2)), part)
     return s
 
-def json_a_capo(t):                                 # solo rientri: valori, ordine e doppioni restano com'erano
+def json_pretty(t):                                 # indentation only: values, order and duplicates stay as they were
     import json
     try: json.loads(t)
     except (ValueError, RecursionError): return None
-    r, liv, prec = [], 0, ''
+    r, depth, prev = [], 0, ''
     for k in re.findall(r'"[^"\\]*(?:\\.[^"\\]*)*"|[{}\[\],:]|[^\s{}\[\],:"]+', t):
         if k in '}]':
-            liv -= 1
-            if prec not in ('{', '['): r.append('\n' + '  ' * liv)
-        elif prec in ('{', '[', ','): r.append('\n' + '  ' * liv)
+            depth -= 1
+            if prev not in ('{', '['): r.append('\n' + '  ' * depth)
+        elif prev in ('{', '[', ','): r.append('\n' + '  ' * depth)
         r.append(': ' if k == ':' else k)
-        if k in '{[': liv += 1
-        prec = k
+        if k in '{[': depth += 1
+        prev = k
     return ''.join(r)
 
-def allinea(a, b):                                  # [(segno, riga qui, riga la')], allineate da diff
+def align(a, b):                                    # [(mark, left line, right line)], aligned by diff
     import tempfile
-    with tempfile.TemporaryFile() as fa, tempfile.TemporaryFile() as fb:       # file senza nome: spariscono da soli
+    with tempfile.TemporaryFile() as fa, tempfile.TemporaryFile() as fb:       # unnamed files: they vanish on their own
         for f, x in ((fa, a), (fb, b)):
             f.write(''.join(y + '\n' for y in x).encode('utf-8', 'surrogateescape')); f.flush()
         fd = fa.fileno(), fb.fileno()
@@ -289,7 +289,7 @@ def allinea(a, b):                                  # [(segno, riga qui, riga la
     r, i, j = [], 0, 0
     for m in re.finditer(rb'^(\d+)(?:,(\d+))?([acd])(\d+)(?:,(\d+))?$', d.stdout, re.M):
         x, x2, y, y2 = int(m.group(1)), int(m.group(2) or m.group(1)), int(m.group(4)), int(m.group(5) or m.group(4))
-        if m.group(3) != b'a': x -= 1               # con a la riga a sinistra e' quella prima, con d quella a destra
+        if m.group(3) != b'a': x -= 1               # with a the left line is the one before, with d the right one
         if m.group(3) != b'd': y -= 1
         if m.group(3) == b'a': x2 = x
         if m.group(3) == b'd': y2 = y
@@ -299,252 +299,252 @@ def allinea(a, b):                                  # [(segno, riga qui, riga la
         while j < y2: r.append(('>', '', b[j])); j += 1
     return r + [(' ', x, y) for x, y in zip(a[i:], b[j:])]
 
-def confronta(v):                                   # -> lati, righe, esito, JSON formattato
-    parte = 'fine' if re.search(r'\.(log|out|err)(\.\d+)?$|/logs?/[^/]*$', v.q) else 'inizio'
-    p = grezzo(v.q[len(SP):])
-    A, B = lati = [leggi_la(chi, h, d.encode('utf-8', 'surrogateescape') + p, parte) if h else
-                   leggi_qui(chi, d.encode('utf-8', 'surrogateescape') + p, parte)
-                   for chi, h, d in ((CHI_A, SH, SP), (CHI_B, DH, DP))]
-    ok = [l for l in lati if l.stato == 'ok']
-    for l in lati:
-        l.parte = parte
-        if l.stato == 'errore': esito = '%s non leggibile: %s' % (l.chi, l.msg)
-    binario, js, righe = any(l.bin for l in ok), False, []
-    uguali = len(ok) == 2 and (A.dati == B.dati and not A.trunc and not B.trunc or
-                               v.st == 2 and cfr_ok and A.trunc and A.tot == B.tot and A.dati == B.dati)
-    if ok and not binario:
-        t = [l.dati.decode('utf-8', 'surrogateescape') for l in ok]
-        if not any(l.trunc for l in ok) and any(len(r) > 500 for x in t for r in x.split('\n')):
-            f = [json_a_capo(x.lstrip('\ufeff')) for x in t]
+def compare(v):                                     # -> sides, rows, result, JSON indented
+    part = 'end' if re.search(r'\.(log|out|err)(\.\d+)?$|/logs?/[^/]*$', v.q) else 'start'
+    p = raw_path(v.q[len(SP):])
+    A, B = sides = [read_remote(who, h, d.encode('utf-8', 'surrogateescape') + p, part) if h else
+                   read_local(who, d.encode('utf-8', 'surrogateescape') + p, part)
+                   for who, h, d in ((NAME_A, SH, SP), (NAME_B, DH, DP))]
+    good = [l for l in sides if l.state == 'ok']
+    for l in sides:
+        l.part = part
+        if l.state == 'error': result = '%s not readable: %s' % (l.who, l.msg)
+    binary, js, rows = any(l.bin for l in good), False, []
+    same = len(good) == 2 and (A.data == B.data and not A.trunc and not B.trunc or
+                               v.st == 2 and cmp_ok and A.trunc and A.tot == B.tot and A.data == B.data)
+    if good and not binary:
+        t = [l.data.decode('utf-8', 'surrogateescape') for l in good]
+        if not any(l.trunc for l in good) and any(len(r) > 500 for x in t for r in x.split('\n')):
+            f = [json_pretty(x.lstrip('\ufeff')) for x in t]
             if None not in f: t, js = f, True
         t = [x.split('\n') for x in t]
         for x in t:
             if x[-1] == '': x.pop()
-        if len(ok) == 1 or uguali: righe = [(None, x, '') for x in t[0]]        # una colonna sola
-        else: righe = allinea(*t)
-    if any(l.stato == 'errore' for l in lati): pass
-    elif B.stato == 'manca': esito = 'non esiste ' + SU_B if ok else 'il file non esiste piu\' da nessuna parte'
-    elif A.stato == 'manca': esito = 'non esiste piu\' %s, solo %s' % (SU_A, SU_B)
-    elif uguali: esito = 'contenuto identico'
-    elif binario or any(r[0] != ' ' for r in righe): esito = 'contenuto diverso'
-    elif A.trunc or B.trunc: esito = 'parte mostrata uguale, il resto ' + ('e\' diverso' if A.tot != B.tot or v.st == 1 else 'non e\' verificato')
-    else: esito = 'diversi solo negli a capo' + (' o negli spazi del JSON' if js else ' a fine file')
-    if binario: esito += ' (file binario: contenuto non mostrato)'
-    return lati, righe, esito, js
+        if len(good) == 1 or same: rows = [(None, x, '') for x in t[0]]         # a single column
+        else: rows = align(*t)
+    if any(l.state == 'error' for l in sides): pass
+    elif B.state == 'missing': result = 'does not exist ' + ON_B if good else 'the file no longer exists on either side'
+    elif A.state == 'missing': result = 'no longer exists %s, only %s' % (ON_A, ON_B)
+    elif same: result = 'identical content'
+    elif binary or any(r[0] != ' ' for r in rows): result = 'different content'
+    elif A.trunc or B.trunc: result = 'the part shown is the same, the rest ' + ('is different' if A.tot != B.tot or v.st == 1 else 'was not checked')
+    else: result = 'they differ only in line breaks' + (' or in JSON whitespace' if js else ' at the end of the file')
+    if binary: result += ' (binary file: content not shown)'
+    return sides, rows, result, js
 
-def interattivo():
+def interactive():
     import os, time
     if not (os.isatty(0) and os.isatty(1)): return
     try:
         import curses, locale, signal, unicodedata
         curses.setupterm(os.environ.get('TERM') or 'dumb', 1)
         if not (curses.tigetstr('cup') and curses.tigetstr('clear')): return
-    except Exception: return                        # niente curses o TERM non adatto
+    except Exception: return                        # no curses or unsuitable TERM
     try: locale.setlocale(locale.LC_ALL, '')
     except locale.Error: pass
-    for loc in ('C.UTF-8', 'en_US.UTF-8'):          # il riepilogo e' comunque in UTF-8
+    for loc in ('C.UTF-8', 'en_US.UTF-8'):          # the summary is in UTF-8 anyway
         if locale.nl_langinfo(locale.CODESET).upper() in ('UTF-8', 'UTF8'): break
         try: locale.setlocale(locale.LC_CTYPE, loc)
         except locale.Error: pass
     utf = locale.nl_langinfo(locale.CODESET).upper() in ('UTF-8', 'UTF8')
-    CHIUSO, APERTO, TAGLIO = ('▸ ', '▾ ', '…') if utf else ('+ ', '- ', '~')
-    os.environ.setdefault('ESCDELAY', '100')        # Esc risponde subito
+    CLOSED, OPENED, ELLIPSIS = ('▸ ', '▾ ', '…') if utf else ('+ ', '- ', '~')
+    os.environ.setdefault('ESCDELAY', '100')        # Esc responds at once
     for k in ('LINES', 'COLUMNS'): os.environ.pop(k, None)
 
-    def larg(ch):
+    def cwidth(ch):
         if unicodedata.combining(ch): return 0
         return 2 if unicodedata.east_asian_width(ch) in 'WF' else 1
-    def pulito(s):                                  # caratteri non mostrabili -> ?
+    def clean(s):                                   # unprintable characters -> ?
         return ''.join('?' if unicodedata.category(ch)[0] == 'C' or not (utf or ch < '\x7f') else ch for ch in s)
-    def taglia(s, w):                               # accorcia a w colonne
-        if sum(map(larg, s)) <= w: return s
+    def clip(s, w):                                 # shorten to w columns
+        if sum(map(cwidth, s)) <= w: return s
         r, n = '', 0
         for ch in s:
-            n += larg(ch)
+            n += cwidth(ch)
             if n > w - 1: break
             r += ch
-        return r + TAGLIO if w > 0 else ''
+        return r + ELLIPSIS if w > 0 else ''
 
-    radice = V(SP, root.n, root, SP, None, None)
-    apri(radice)
-    for v in radice.figli:
-        if v.nome[:-1] in CONT: apri(v)
-    fine = [0]                                      # segnale ricevuto
-    COL = [('totale', 10), ('nuovi', 10), ('diversi', 10), ('solo data', 12)]
-    STATO = ['nuovo', 'diverso', 'solo data']
+    top_node = V(SP, root.n, root, SP, None, None)
+    open_node(top_node)
+    for v in top_node.children:
+        if v.name[:-1] in CONT: open_node(v)
+    stop = [0]                                      # signal received
+    COL = [('total', 10), ('new', 10), ('different', 10), ('date only', 12)]
+    STATE = ['new', 'different', 'date only']
 
-    # ---- le due versioni di un file, come testo nel terminale normale ----
-    def codice(m):
+    # ---- the two versions of a file, as text in the normal terminal ----
+    def escape(m):
         ch = m.group(); n = ord(ch)
         if n < 32 or n == 127: return ch if ch == '\t' else '^' + chr(n ^ 64)
-        if 0xdc80 <= n <= 0xdcff: return '<%02X>' % (n - 0xdc00)       # byte non UTF-8
+        if 0xdc80 <= n <= 0xdcff: return '<%02X>' % (n - 0xdc00)       # non UTF-8 byte
         return '<U+%04X>' % n if not utf or unicodedata.category(ch) in ('Cc', 'Cf', 'Cs', 'Co', 'Cn', 'Zl', 'Zp') else ch
-    def mostra(s):                                  # nessun carattere di controllo arriva al terminale
-        return re.sub(r'[^\x20-\x7e]', codice, s).expandtabs(4)
-    def acapo(s, w):                                # a capo ogni w colonne, senza tagliare nulla
+    def printable(s):                               # no control character reaches the terminal
+        return re.sub(r'[^\x20-\x7e]', escape, s).expandtabs(4)
+    def wrap(s, w):                                 # wrap every w columns, cutting nothing
         r = ['']; n = 0
         if re.match('[\x20-\u02ff]*$', s): return [s[i:i + w] for i in range(0, len(s), w)] or r
         for ch in s:
-            n += larg(ch)
-            if n > w: r.append(''); n = larg(ch)
+            n += cwidth(ch)
+            if n > w: r.append(''); n = cwidth(ch)
             r[-1] += ch
         return r
-    def dim(n):
+    def size(n):
         if n < 1024: return '%d B' % n
-        return ('%.1f KB' % (n / 1024) if n < 1 << 20 else '%.1f MB' % (n / (1 << 20))).replace('.', ',')
+        return '%.1f KB' % (n / 1024) if n < 1 << 20 else '%.1f MB' % (n / (1 << 20))
 
-    def stile(nome, *arg):                          # sequenza del terminale, vuota se non la conosce
-        s = curses.tigetstr(nome) or b''
+    def style(name, *arg):                          # terminal sequence, empty if unknown
+        s = curses.tigetstr(name) or b''
         return re.sub(rb'\$<[^>]*>', b'', curses.tparm(s, *arg) if arg and s else s).decode('latin-1')
 
-    def pagina(v):
-        FINE, FORTE, INV = stile('sgr0'), stile('bold'), stile('rev')
-        COLORE = {'<': 2, '|': 3, '>': 1} if curses.tigetnum('colors') >= 8 else {}
-        out.write('\ncarico… (Ctrl-C annulla)\n' if utf else '\ncarico... (Ctrl-C annulla)\n'); out.flush()
-        lati, righe, esito, js = confronta(v)
-        solo = False; diverse = any(r[0] and r[0] != ' ' for r in righe)
+    def page(v):
+        RESET, BOLD, INV = style('sgr0'), style('bold'), style('rev')
+        COLOR = {'<': 2, '|': 3, '>': 1} if curses.tigetnum('colors') >= 8 else {}
+        out.write('\nloading… (Ctrl-C cancels)\n' if utf else '\nloading... (Ctrl-C cancels)\n'); out.flush()
+        sides, rows, result, js = compare(v)
+        only = False; differ = any(r[0] and r[0] != ' ' for r in rows)
 
-        def testo():                                # (a che punto siamo, riga a video), una alla volta
+        def text():                                 # (how far we are, screen line), one at a time
             W = os.get_terminal_size(1).columns
-            capo = [(FORTE, mostra(v.q)), (FORTE, esito)]
-            for l in lati:
-                if l.stato != 'ok': capo.append(('', '%-*s %s' % (LARGO, l.chi, 'non esiste' if l.stato == 'manca' else 'non leggibile'))); continue
-                capo.append(('', '%-*s %s  %s' % (LARGO, l.chi, dim(l.tot), time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(l.data)))))
+            head = [(BOLD, printable(v.q)), (BOLD, result)]
+            for l in sides:
+                if l.state != 'ok': head.append(('', '%-*s %s' % (WIDE, l.who, 'does not exist' if l.state == 'missing' else 'not readable'))); continue
+                head.append(('', '%-*s %s  %s' % (WIDE, l.who, size(l.tot), time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(l.mtime)))))
                 if l.trunc and not l.bin:
-                    capo.append((FORTE + INV, '[TRUNC] %s: %s %s su %s%s' % (l.chi, 'ultimi' if l.parte == 'fine' else 'primi', dim(len(l.dati)),
-                                                                            dim(l.tot), ', con una riga tagliata' if l.mozza else '')))
-            if diverse and any(l.trunc and l.parte == 'fine' for l in lati) and lati[0].tot != lati[1].tot:
-                capo.append(('', 'le due parti partono da punti diversi del file: le prime righe possono sembrare diverse solo per questo'))
-            if js: capo.append(('', 'JSON su una riga: formattato con rientri per leggerlo'))
-            if diverse: capo.append(('', '%s a sinistra, %s a destra:  | cambiata  < solo %s  > solo %s' % (CHI_A, CHI_B, SU_A, SU_B)))
-            for a, s in capo:
-                for x in acapo(mostra(s), W - 1): yield 0, a + x + FINE
+                    head.append((BOLD + INV, '[TRUNC] %s: %s %s of %s%s' % (l.who, 'last' if l.part == 'end' else 'first', size(len(l.data)),
+                                                                            size(l.tot), ', with one line cut' if l.cut else '')))
+            if differ and any(l.trunc and l.part == 'end' for l in sides) and sides[0].tot != sides[1].tot:
+                head.append(('', 'the two parts start at different points of the file: the first lines may look different only because of this'))
+            if js: head.append(('', 'single-line JSON: indented here to make it readable'))
+            if differ: head.append(('', '%s left, %s right:  | changed  < only %s  > only %s' % (NAME_A, NAME_B, ON_A, ON_B)))
+            for a, s in head:
+                for x in wrap(printable(s), W - 1): yield 0, a + x + RESET
             yield 0, '-' * (W - 1)
-            salt = 0
-            for n, (g, a, b) in enumerate(righe + [('fine', '', '')], 1):
-                if solo and g == ' ': salt += 1; continue
-                if salt: yield n, '--- %s righe uguali ---' % fmt(salt); salt = 0
-                if g == 'fine': break
+            skipped = 0
+            for n, (g, a, b) in enumerate(rows + [('end', '', '')], 1):
+                if only and g == ' ': skipped += 1; continue
+                if skipped: yield n, '--- %s identical lines ---' % fmt(skipped); skipped = 0
+                if g == 'end': break
                 W = os.get_terminal_size(1).columns
                 w = max(2, (W - 4) // 2 if g else W - 1)
-                a, b = acapo(mostra(a), w), acapo(mostra(b), w) if g else []
+                a, b = wrap(printable(a), w), wrap(printable(b), w) if g else []
                 m = max(len(a), len(b))
                 for i in range(m):
                     x, y = a[i] if i < len(a) else '', b[i] if i < len(b) else ''
-                    if g: x += ' ' * (w - sum(map(larg, x))) + ' %s ' % g + y
-                    yield n - 1 + (i + 1) / m, stile('setaf', COLORE[g]) + x + FINE if g in COLORE else x
+                    if g: x += ' ' * (w - sum(map(cwidth, x))) + ' %s ' % g + y
+                    yield n - 1 + (i + 1) / m, style('setaf', COLOR[g]) + x + RESET if g in COLOR else x
 
-        flusso, finito, punto = testo(), False, 0
-        resta = os.get_terminal_size(1).lines - 1
+        stream, done, pos = text(), False, 0
+        left = os.get_terminal_size(1).lines - 1
         while True:
-            while resta > 0 and not finito:
-                try: punto, x = next(flusso)
-                except StopIteration: finito = True; break
-                out.write(x + '\n'); resta -= 1
-            s = '-- fine --' if finito else '-- %d%% -- Spazio avanti, Invio riga,' % min(99, 100 * punto // max(1, len(righe)))
-            s = taglia(s + (' d %s,' % ('tutto' if solo else 'solo differenze') if diverse else '') + ' Ctrl-D torna all\'albero',
+            while left > 0 and not done:
+                try: pos, x = next(stream)
+                except StopIteration: done = True; break
+                out.write(x + '\n'); left -= 1
+            s = '-- end --' if done else '-- %d%% -- Space next page, Enter next line,' % min(99, 100 * pos // max(1, len(rows)))
+            s = clip(s + (' d %s,' % ('show all' if only else 'differences only') if differ else '') + ' Ctrl-D back to the tree',
                        os.get_terminal_size(1).columns - 1)
-            out.write(INV + s + FINE); out.flush()
+            out.write(INV + s + RESET); out.flush()
             k = os.read(0, 1)
             out.write('\r' + ' ' * len(s) + '\r')
             if k in (b'', b'\x04', b'q'): return
-            if k == b' ': resta = os.get_terminal_size(1).lines - 1
-            elif k == b'\n': resta = 1
-            elif k == b'd' and diverse:
-                solo = not solo; flusso, finito = testo(), False
-                out.write('\n'); resta = os.get_terminal_size(1).lines - 1
+            if k == b' ': left = os.get_terminal_size(1).lines - 1
+            elif k == b'\n': left = 1
+            elif k == b'd' and differ:
+                only = not only; stream, done = text(), False
+                out.write('\n'); left = os.get_terminal_size(1).lines - 1
 
-    def guarda(scr, v):                             # sospende l'albero, mostra il file, riprende l'albero
+    def view(scr, v):                               # suspend the tree, show the file, resume the tree
         import termios, tty
-        def basta(n, _):                            # Ctrl-C torna all'albero, gli altri segnali escono da tutto
+        def interrupt(n, _):                        # Ctrl-C goes back to the tree, other signals quit everything
             signal.signal(signal.SIGINT, signal.SIG_IGN)
-            if n != signal.SIGINT: fine[0] = n
+            if n != signal.SIGINT: stop[0] = n
             raise KeyboardInterrupt
         curses.def_prog_mode(); curses.endwin()
-        modo = termios.tcgetattr(0)
-        prima = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+        mode = termios.tcgetattr(0)
+        before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
         try:
             tty.setcbreak(0)
-            m = termios.tcgetattr(0); m[6][termios.VSUSP] = b'\0'; termios.tcsetattr(0, termios.TCSANOW, m)   # niente Ctrl-Z qui
-            for s in prima: signal.signal(s, basta)
-            try: pagina(v)
+            m = termios.tcgetattr(0); m[6][termios.VSUSP] = b'\0'; termios.tcsetattr(0, termios.TCSANOW, m)   # no Ctrl-Z here
+            for s in before: signal.signal(s, interrupt)
+            try: page(v)
             except Exception as e:
-                out.write('non riesco a mostrarlo: %s\nun tasto torna all\'albero' % mostra(str(e))); out.flush(); os.read(0, 1)
+                out.write('cannot show it: %s\npress any key to go back to the tree' % printable(str(e))); out.flush(); os.read(0, 1)
         except KeyboardInterrupt: pass
         finally:
-            for s in prima: signal.signal(s, prima[s])
-            try: out.write(stile('sgr0') + '\n'); out.flush(); termios.tcsetattr(0, termios.TCSAFLUSH, modo)
-            except (OSError, termios.error): pass   # terminale sparito: se ne accorge l'albero
+            for s in before: signal.signal(s, before[s])
+            try: out.write(style('sgr0') + '\n'); out.flush(); termios.tcsetattr(0, termios.TCSAFLUSH, mode)
+            except (OSError, termios.error): pass   # terminal gone: the tree will notice
             curses.reset_prog_mode(); scr.clearok(True); scr.refresh()
 
-    def ciclo(scr):
+    def loop(scr):
         curses.noecho(); curses.cbreak(); scr.keypad(True); scr.timeout(500)
         try: curses.curs_set(0)
         except curses.error: pass
-        colori = [0, 0, 0]
+        colors = [0, 0, 0]
         try:
             curses.start_color(); curses.use_default_colors()
             curses.init_pair(1, curses.COLOR_GREEN, -1); curses.init_pair(2, curses.COLOR_YELLOW, -1)
-            colori = [curses.color_pair(1), curses.color_pair(2), 0]
+            colors = [curses.color_pair(1), curses.color_pair(2), 0]
         except curses.error: pass
-        try: curses.mousemask(curses.ALL_MOUSE_EVENTS | ROTGIU); curses.mouseinterval(0)
+        try: curses.mousemask(curses.ALL_MOUSE_EVENTS | WHEEL_DOWN); curses.mouseinterval(0)
         except curses.error: pass
-        curses.flushinp()                           # via i tasti premuti durante la prova
-        righe, cur, top, vuoti = visibili(radice), 0, 0, 0
-        while not fine[0]:
+        curses.flushinp()                           # drop keys pressed during the dry run
+        rows, cur, top, empties = visible(top_node), 0, 0, 0
+        while not stop[0]:
             H, W = scr.getmaxyx()
-            v = righe[cur]
-            # percorso completo in basso: va a capo se non sta in una riga
-            perc = pulito(v.q) + ('  [%s]' % STATO[v.st] if v.st is not None else '')
+            v = rows[cur]
+            # full path at the bottom: wraps if it does not fit on one line
+            full = clean(v.q) + ('  [%s]' % STATE[v.st] if v.st is not None else '')
             pr, r, n = [], '', 0
-            for ch in perc:
-                if n + larg(ch) > max(2, W - 1): pr.append(r); r, n = '', 0
-                r += ch; n += larg(ch)
+            for ch in full:
+                if n + cwidth(ch) > max(2, W - 1): pr.append(r); r, n = '', 0
+                r += ch; n += cwidth(ch)
             pr.append(r); pr = pr[:max(1, H - 4)]
-            alt = max(1, H - 2 - len(pr))           # righe disponibili per l'albero
-            top = max(0, min(top, cur, len(righe) - alt))
-            if cur >= top + alt: top = cur - alt + 1
-            # terminale stretto: si rinuncia prima a totale, poi a solo data, ecc.
+            avail = max(1, H - 2 - len(pr))         # rows available for the tree
+            top = max(0, min(top, cur, len(rows) - avail))
+            if cur >= top + avail: top = cur - avail + 1
+            # narrow terminal: drop total first, then date only, etc.
             cols = [(i, t, w) for i, (t, w) in enumerate(COL)]
-            for via in (0, 3, 2, 1):
+            for drop in (0, 3, 2, 1):
                 if W - sum(w for _, _, w in cols) >= 20: break
-                cols = [c for c in cols if c[0] != via]
+                cols = [c for c in cols if c[0] != drop]
             wn = min(W - 1 - sum(w for _, _, w in cols), 100)
 
-            def metti(y, x, s, a=0):
+            def put(y, x, s, a=0):
                 if 0 <= y < H and 0 <= x < W - 1 and s:
-                    try: scr.addstr(y, x, taglia(s, W - 1 - x), a)
-                    except curses.error: pass       # finestra cambiata nel frattempo
+                    try: scr.addstr(y, x, clip(s, W - 1 - x), a)
+                    except curses.error: pass       # window changed in the meantime
             scr.erase()
-            metti(0, 0, taglia('da copiare ' + SU_B, wn), curses.A_BOLD)
+            put(0, 0, clip('to update ' + ON_B, wn), curses.A_BOLD)
             x = wn
-            for i, t, w in cols: metti(0, x, t.rjust(w), curses.A_BOLD); x += w
-            for y, u in enumerate(righe[top:top + alt], 1):
+            for i, t, w in cols: put(0, x, t.rjust(w), curses.A_BOLD); x += w
+            for y, u in enumerate(rows[top:top + avail], 1):
                 sel = curses.A_REVERSE if top + y - 1 == cur else 0
-                if sel: metti(y, 0, ' ' * (W - 1), sel)
-                s = '  ' * min(u.liv, max(0, wn // 2 - 8)) + ((APERTO if u.aperto else CHIUSO) if u.x else '  ')
-                a = sel or (colori[u.st] if u.st is not None else 0)
-                metti(y, 0, taglia(s + pulito(u.nome), wn), a)
+                if sel: put(y, 0, ' ' * (W - 1), sel)
+                s = '  ' * min(u.depth, max(0, wn // 2 - 8)) + ((OPENED if u.is_open else CLOSED) if u.x else '  ')
+                a = sel or (colors[u.st] if u.st is not None else 0)
+                put(y, 0, clip(s + clean(u.name), wn), a)
                 x = wn
                 for i, _, w in cols:
                     if u.x: s = fmt(sum(u.c) if i == 0 else u.c[i - 1])
-                    else: s = STATO[u.st] if i == u.st + 1 else ''
-                    metti(y, x, s.rjust(w), sel or (colori[i - 1] if i and s != '-' else 0))
+                    else: s = STATE[u.st] if i == u.st + 1 else ''
+                    put(y, x, s.rjust(w), sel or (colors[i - 1] if i and s != '-' else 0))
                     x += w
-            for y, s in enumerate(pr): metti(H - 1 - len(pr) + y, 0, s, curses.A_BOLD)
-            metti(H - 1, 0, '%d/%d  q esce  Invio apre/chiude  e apre tutto  c chiude tutto  %s PagSu PagGiù'
-                  % (cur + 1, len(righe), '←→↑↓' if utf else 'frecce'))
+            for y, s in enumerate(pr): put(H - 1 - len(pr) + y, 0, s, curses.A_BOLD)
+            put(H - 1, 0, '%d/%d  q quit  Enter open/close  e open all  c close all  %s PgUp PgDn'
+                  % (cur + 1, len(rows), '←→↑↓' if utf else 'arrows'))
             scr.refresh()
 
             t0 = time.time(); k = scr.getch()
-            while k == -1 and not fine[0]:
-                # terminale sparito: getch torna subito, senza aspettare
-                vuoti = vuoti + 1 if time.time() - t0 < 0.05 else 0
-                if vuoti > 50: return
+            while k == -1 and not stop[0]:
+                # terminal gone: getch returns at once, without waiting
+                empties = empties + 1 if time.time() - t0 < 0.05 else 0
+                if empties > 50: return
                 t0 = time.time(); k = scr.getch()
-            vuoti = 0
-            if fine[0]: return
-            if k == 27:                             # Esc da solo, o sequenza non riconosciuta
+            empties = 0
+            if stop[0]: return
+            if k == 27:                             # Esc alone, or unrecognised sequence
                 scr.timeout(0); seq = ''
                 while len(seq) < 16:
                     c = scr.getch()
@@ -556,97 +556,97 @@ def interattivo():
                      '[C': curses.KEY_RIGHT, 'OC': curses.KEY_RIGHT, '[D': curses.KEY_LEFT, 'OD': curses.KEY_LEFT,
                      '[H': curses.KEY_HOME, 'OH': curses.KEY_HOME, '[1~': curses.KEY_HOME, '[7~': curses.KEY_HOME,
                      '[F': curses.KEY_END, 'OF': curses.KEY_END, '[4~': curses.KEY_END, '[8~': curses.KEY_END}.get(seq, 0)
-            cambia = False                          # apri/chiudi il nodo corrente
+            toggle = False                          # open/close the current node
             if k in (ord('q'), ord('Q')): return
             elif k in (curses.KEY_UP, ord('k')): cur -= 1
             elif k in (curses.KEY_DOWN, ord('j')): cur += 1
-            elif k == curses.KEY_PPAGE: cur -= alt; top -= alt
-            elif k == curses.KEY_NPAGE: cur += alt; top += alt
+            elif k == curses.KEY_PPAGE: cur -= avail; top -= avail
+            elif k == curses.KEY_NPAGE: cur += avail; top += avail
             elif k == curses.KEY_HOME: cur = 0
-            elif k == curses.KEY_END: cur = len(righe) - 1
-            elif k in (10, 13, 32, curses.KEY_ENTER): cambia = True
-            elif k == curses.KEY_RIGHT: cambia = not v.aperto
+            elif k == curses.KEY_END: cur = len(rows) - 1
+            elif k in (10, 13, 32, curses.KEY_ENTER): toggle = True
+            elif k == curses.KEY_RIGHT: toggle = not v.is_open
             elif k == curses.KEY_LEFT:
-                if v.aperto: cambia = True
-                elif v.padre: cur = righe.index(v.padre)
+                if v.is_open: toggle = True
+                elif v.parent: cur = rows.index(v.parent)
             elif k == ord('e') and v.x:
-                pila = [v]
-                while pila:
-                    u = pila.pop(); apri(u); pila.extend(f for f in u.figli if f.x)
-                righe = visibili(radice)
+                stack = [v]
+                while stack:
+                    u = stack.pop(); open_node(u); stack.extend(f for f in u.children if f.x)
+                rows = visible(top_node)
             elif k == ord('c'):
-                while v.liv > 1: v = v.padre        # il cursore resta sul ramo di primo livello
-                pila = [radice]
-                while pila:
-                    u = pila.pop(); u.aperto = False
-                    pila.extend(f for f in u.figli or () if f.x)
-                radice.aperto = True
-                righe = visibili(radice); cur = righe.index(v)
+                while v.depth > 1: v = v.parent     # the cursor stays on the first-level branch
+                stack = [top_node]
+                while stack:
+                    u = stack.pop(); u.is_open = False
+                    stack.extend(f for f in u.children or () if f.x)
+                top_node.is_open = True
+                rows = visible(top_node); cur = rows.index(v)
             elif k == curses.KEY_MOUSE:
                 try: _, _, y, _, b = curses.getmouse()
                 except curses.error: continue
                 if b & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
-                    if 1 <= y <= alt and top + y - 1 < len(righe):
-                        cur = top + y - 1; v = righe[cur]; cambia = True
-                elif b & curses.BUTTON4_PRESSED: cur -= 3; top -= 3                  # rotella su
-                elif b & ROTGIU: cur += 3; top += 3
-            if cambia and v.x:
-                if v.aperto: v.aperto = False
-                else: apri(v)
-                righe = visibili(radice)
-            elif cambia: guarda(scr, v)
-            cur = max(0, min(cur, len(righe) - 1))
+                    if 1 <= y <= avail and top + y - 1 < len(rows):
+                        cur = top + y - 1; v = rows[cur]; toggle = True
+                elif b & curses.BUTTON4_PRESSED: cur -= 3; top -= 3                  # wheel up
+                elif b & WHEEL_DOWN: cur += 3; top += 3
+            if toggle and v.x:
+                if v.is_open: v.is_open = False
+                else: open_node(v)
+                rows = visible(top_node)
+            elif toggle: view(scr, v)
+            cur = max(0, min(cur, len(rows) - 1))
 
-    # rotella giu': tasto 5 con ncurses 6; ncurses 5 non lo ha e la segnala cosi'
-    ROTGIU = 0x200000 if curses.REPORT_MOUSE_POSITION != 0x8000000 else 0x8000000
-    vecchi = {}
-    errore = None
+    # wheel down: button 5 with ncurses 6; ncurses 5 lacks it and reports it this way
+    WHEEL_DOWN = 0x200000 if curses.REPORT_MOUSE_POSITION != 0x8000000 else 0x8000000
+    old = {}
+    failure = None
     try:
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            vecchi[s] = signal.signal(s, lambda n, _: fine.__setitem__(0, n))
+            old[s] = signal.signal(s, lambda n, _: stop.__setitem__(0, n))
         try:
             scr = curses.initscr()
-            try: ciclo(scr)
+            try: loop(scr)
             finally:
                 try: scr.keypad(False); curses.echo(); curses.nocbreak()
                 finally: curses.endwin()
-        except Exception as e: errore = e
+        except Exception as e: failure = e
     finally:
-        for s in vecchi: signal.signal(s, vecchi[s])
-    if fine[0] in (signal.SIGTERM, signal.SIGHUP): os.kill(os.getpid(), fine[0])
-    if errore: sys.stderr.write('albero interattivo interrotto: %r\n' % errore)
+        for s in old: signal.signal(s, old[s])
+    if stop[0] in (signal.SIGTERM, signal.SIGHUP): os.kill(os.getpid(), stop[0])
+    if failure: sys.stderr.write('interactive tree stopped: %r\n' % failure)
 
-if tui and (nuovi or stat): interattivo()
+if tui and (new or stat): interactive()
 
-out.write(' ' * w + '%10s%10s%10s%12s\n' % ('totale', 'nuovi', 'diversi', 'solo data'))
-for t, c in righe:
+out.write(' ' * w + '%10s%10s%10s%12s\n' % ('total', 'new', 'different', 'date only'))
+for t, c in rows:
     if len(t) > w: t = t[:w - 1] + '…'
     out.write(t.ljust(w) + '%10s%10s%10s%12s\n' % tuple(map(fmt, c)))
-out.write('\nnuovi = non esistono ' + SU_B + '; diversi = sovrascritti con altro contenuto; solo data = contenuto gia\' identico\n')
-out.write('in piu\': %d cartelle nuove, %d link nuovi o cambiati\n' % (ndir, nlink))
+out.write('\nnew = do not exist ' + ON_B + '; different = overwritten with other content; date only = content already identical\n')
+out.write('also: %d new folders, %d new or changed links\n' % (ndir, nlink))
 PY
 }
 
 echo "${SH:+$SH:}$SP  ->  ${DH:+$DH:}$DP"
-echo "== PROVA =="
-lancia -n > "$DRY" 2>&1
+echo "== DRY RUN =="
+run_rsync -n > "$DRY" 2>&1
 RC=$?; echo "rsync rc=$RC"
-check_rc "$RC" "$DRY" PROVA; R=$?
+check_rc "$RC" "$DRY" "DRY RUN"; R=$?
 [ "$R" = 1 ] && exit 2
-[ "$R" = 23 ] && [ "$GO" = 1 ] && { echo "stop: risolvi gli avvisi prima del vero"; exit 2; }
+[ "$R" = 23 ] && [ "$GO" = 1 ] && { echo "stop: fix the warnings before the real copy"; exit 2; }
 
-BAD=$(grep -E "^[<>ch.*]" "$DRY" | grep -E "$PROT")
-if [ -n "$BAD" ] && [ "$GO" = 0 ]; then echo "attenzione: $(wc -l <<<"$BAD") file protetti nell'elenco, con go mi fermerei"
-elif [ -n "$BAD" ]; then echo "== STOP: file protetti nell'elenco =="; echo "$BAD"; exit 3; fi
-albero "$DRY" || echo "riepilogo non riuscito, vedi $DRY"
-echo "log completo: $DRY"
-echo "file da trasferire: $(grep -cE '^[<>]f' "$DRY")"
-[ "$GO" = 1 ] || { echo "(solo prova; per il vero: $0$(printf ' %q' "${ARG[@]}") go)"; exit 0; }
+BAD=$(grep -E "^[<>ch.*]" "$DRY" | grep -E "$PROTECTED")
+if [ -n "$BAD" ] && [ "$GO" = 0 ]; then echo "warning: $(wc -l <<<"$BAD") protected files in the list, go would stop here"
+elif [ -n "$BAD" ]; then echo "== STOP: protected files in the list =="; echo "$BAD"; exit 3; fi
+show_tree "$DRY" || echo "summary failed, see $DRY"
+echo "full log: $DRY"
+echo "files to transfer: $(grep -cE '^[<>]f' "$DRY")"
+[ "$GO" = 1 ] || { echo "(dry run only; for the real copy: $0$(printf ' %q' "${ARG[@]}") go)"; exit 0; }
 
-echo "== VERO =="
-lancia > "$REAL" 2>&1
+echo "== REAL COPY =="
+run_rsync > "$REAL" 2>&1
 RC=$?; echo "rsync rc=$RC"
-check_rc "$RC" "$REAL" VERO; R=$?
+check_rc "$RC" "$REAL" "REAL COPY"; R=$?
 [ "$R" = 1 ] && exit 4
-echo "file trasferiti: $(grep -cE '^[<>]f' "$REAL")"
-echo "finito, log: $REAL"
+echo "files transferred: $(grep -cE '^[<>]f' "$REAL")"
+echo "done, log: $REAL"

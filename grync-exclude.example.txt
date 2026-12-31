@@ -1,5 +1,5 @@
-# Copiare in grync-exclude.txt (resta fuori da git). Sintassi di rsync --exclude-from.
-# Con / iniziale il percorso parte da RADICE, se impostata in grync.conf.
-/progetto/config.php
+# Copy to grync-exclude.txt (kept out of git). Same syntax as rsync --exclude-from.
+# With a leading / the path starts from ROOT, if set in grync.conf.
+/project/config.php
 .env
 *tmp/*

@@ -1,75 +1,75 @@
 # grync
 
-Confronta due cartelle con `rsync`, mostra che cosa verrebbe copiato in un albero da aprire e chiudere nel terminale e, solo se lo chiedi, copia. Le cartelle possono essere locali o remote via ssh, anche tutte e due.
+Compares two folders with `rsync`, shows what would be copied in a tree you can open and close in the terminal and, only if you ask, copies it. The folders can be local or remote via ssh, even both.
 
-![Albero con file nuovi, diversi e con solo la data cambiata](screenshots/albero.png)
+![Tree with new files, different files and files where only the date changed](screenshots/tree.png)
 
-## Uso
+## Usage
 
 ```bash
 git clone https://github.com/lhenry2k/grync.git
 cd grync
 cp grync-exclude.example.txt grync-exclude.txt
-./grync.bash /cartella/locale host:/cartella/remota
+./grync.bash /local/folder host:/remote/folder
 ```
 
-Questa è una prova: non scrive nulla nella destinazione. Per copiare davvero aggiungi `go` in fondo:
+This is a dry run: it writes nothing to the destination. To actually copy, add `go` at the end:
 
 ```bash
-./grync.bash /cartella/locale host:/cartella/remota go
+./grync.bash /local/folder host:/remote/folder go
 ```
 
-Ogni cartella può essere un percorso locale, `host:/percorso` o `host://percorso`. Se sono tutte e due remote, `rsync` gira sull'host di origine, che deve poter entrare via ssh in quello di destinazione.
+Each folder can be a local path, `host:/path` or `host://path`. If both are remote, `rsync` runs on the source host, which must be able to reach the destination host via ssh.
 
-## Che cosa significano le colonne
+## What the columns mean
 
-- **nuovi**: non esistono nella destinazione
-- **diversi**: verrebbero sovrascritti con un altro contenuto
-- **solo data**: contenuto già identico, verificato con checksum
+- **new**: files that do not exist in the destination
+- **different**: files that would be overwritten with other content
+- **date only**: content already identical, verified by checksum
 
-## Le due versioni di un file
+## The two versions of a file
 
-Invio su un file mostra le due versioni affiancate. Ctrl-D torna all'albero.
+Enter on a file shows the two versions side by side. Ctrl-D goes back to the tree.
 
-![Due versioni di un file affiancate](screenshots/confronto.png)
+![Two versions of a file side by side](screenshots/compare.png)
 
-`d` mostra solo le differenze:
+`d` shows only the differences:
 
-![Solo le righe diverse](screenshots/differenze.png)
+![Only the lines that differ](screenshots/differences.png)
 
-Oltre 1 MB per lato si vede solo l'inizio, o la fine per i log, con `[TRUNC]` in evidenza.
+Over 1 MB per side, only the beginning is shown, or the end for logs, clearly marked with `[TRUNC]`.
 
-## Tasti
+## Keys
 
-| Tasto | Nell'albero |
+| Key | In the tree |
 |---|---|
-| Frecce, `j` `k`, PagSu, PagGiù, Home, Fine | spostarsi |
-| Invio, Spazio, clic | aprire o chiudere un nodo, aprire un file |
-| Destra / sinistra | aprire / chiudere o andare al padre |
-| `e` / `c` | aprire tutto sotto il nodo / chiudere tutto |
-| `q`, Esc | uscire e stampare il riepilogo |
+| Arrows, `j` `k`, PgUp, PgDn, Home, End | move |
+| Enter, Space, click | open or close a node, open a file |
+| Right / left | open / close or go to the parent |
+| `e` / `c` | open everything under the node / close all |
+| `q`, Esc | quit and print the summary |
 
-| Tasto | In un file |
+| Key | In a file |
 |---|---|
-| Spazio / Invio | pagina dopo / riga dopo |
-| `d` | solo differenze o tutto |
-| Ctrl-D, `q` | tornare all'albero |
+| Space / Enter | next page / next line |
+| `d` | differences only or everything |
+| Ctrl-D, `q` | back to the tree |
 
-## Impostazioni
+## Settings
 
-- `grync-exclude.txt`: esclusioni, nella sintassi di `rsync --exclude-from`. Obbligatorio.
-- `grync.conf`: facoltativo, vedi `grync.conf.example`. Definisce i nomi protetti che bloccano `go`, la cartella da cui partono le esclusioni e le cartelle che contengono progetti.
-- `NOTUI=1`: solo il riepilogo statico. `LIV=n`: quanti livelli mostra.
+- `grync-exclude.txt`: exclusions, in `rsync --exclude-from` syntax. Required.
+- `grync.conf`: optional, see `grync.conf.example`. It sets the protected names that block `go`, the folder the exclusions start from and the folders that contain projects.
+- `NOTUI=1`: static summary only. `DEPTH=n`: how many levels it shows.
 
-I primi due file sono in `.gitignore`: possono rivelare nomi e percorsi privati.
+The first two files are in `.gitignore`: they can reveal private names and paths.
 
-## Da sapere
+## Good to know
 
-- Non cancella nulla nella destinazione.
-- Non elenca i file che esistono solo nella destinazione, quelli che lì sono più recenti e quelli esclusi.
-- Mantiene permessi, proprietario e gruppo per quanto l'utente ssh può impostarli.
-- I log completi di rsync restano in `/tmp/grync.*.log`, con i nomi dei file.
+- It deletes nothing in the destination.
+- It does not list files that exist only in the destination, files that are newer there, or excluded files.
+- It keeps permissions, owner and group as far as the ssh user is allowed to set them.
+- The full rsync logs stay in `/tmp/grync.*.log`, file names included.
 
-## Requisiti
+## Requirements
 
-Bash, Python 3.6 o successivo con `curses`, `rsync`, `diff` e, per le cartelle remote, `ssh`.
+Bash, Python 3.6 or later with `curses`, `rsync`, `diff` and, for remote folders, `ssh`.
